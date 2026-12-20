@@ -1,6 +1,37 @@
-# Streamy
+<p align="center">
+  <img src=".github/assets/banner.png" alt="Streamy: a calm macOS control surface for OBS Studio" width="100%">
+</p>
+
+<p align="center">
+  <img alt="Version 1.2.0" src="https://img.shields.io/badge/version-1.2.0-ff643e?style=flat-square">
+  <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-101626?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Swift 6" src="https://img.shields.io/badge/Swift-6-ff643e?style=flat-square&logo=swift&logoColor=white">
+  <img alt="OBS WebSocket v5" src="https://img.shields.io/badge/OBS_WebSocket-v5-101626?style=flat-square&logo=obsstudio&logoColor=white">
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-Streamable_HTTP-101626?style=flat-square">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/asalesage/Streamy?style=flat-square&color=101626"></a>
+</p>
+
+<p align="center">
+  <a href="#build--install"><b>Install</b></a> ·
+  <a href="#using-the-app"><b>Using the app</b></a> ·
+  <a href="#mcp-streamable-http-json-responses"><b>MCP</b></a> ·
+  <a href="#bitfocus-companion--stream-deck"><b>Stream Deck</b></a> ·
+  <a href="#on-air-safety"><b>On-air safety</b></a>
+</p>
+
+---
 
 Streamy is a calm macOS control surface (SwiftUI) and MCP server that sits in front of **stock OBS Studio**. OBS isn't forked or modified. Everything goes through OBS WebSocket v5.
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><b>🟢 Ready at a glance</b><br>OBS, ATEM, client, destination and sound, each green or amber before you press Go Live.</td>
+    <td width="33%" valign="top"><b>🔴 Safe on air</b><br>Confirmed starts, an on-air lock that survives a lost link, and a stop that always wins.</td>
+    <td width="33%" valign="top"><b>🎛️ One controller</b><br>The app, a Stream Deck and AI agents all drive the same service and see the same state.</td>
+  </tr>
+</table>
+
+### How it fits together
 
 ```
  Stream Deck (Bitfocus Companion) ─┐
