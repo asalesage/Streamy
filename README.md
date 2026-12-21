@@ -110,7 +110,7 @@ The app icon is built from `Resources/AppIcon-source.png` by `swift scripts/make
 | `start_stream` | `{confirm: true, client_id, rehearsal?}`. Client and rehearsal must both match what's loaded, and preflight must have no failures. A `rehearsal` that isn't true or false is refused. |
 | `stop_stream` | `{confirm: true}` |
 
-`GET /health` (no auth): `ok, version, obsConnected, atemSignal, activeClient, activeClientId, streamState`.
+`GET /health`: without the key, just `ok, version`. With the Bearer key it adds `obsConnected, atemSignal, activeClient, activeClientId, streamState`.
 
 ## Bitfocus Companion / Stream Deck
 

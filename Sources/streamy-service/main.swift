@@ -91,6 +91,8 @@ let server = try HTTPServer(host: bindHost, port: port) { req in
     guard originAllowed(req) else { return .error(403, "Origin not allowed") }
 
     if req.path == "/health" && req.method == "GET" {
+        // Without the key, only "the service is up". Studio details need the key.
+        guard authorized(req) else { return .json(200, ["ok": true, "version": serverVersion]) }
         let s = await controller.snapshot()
         return .json(200, [
             "ok": true,

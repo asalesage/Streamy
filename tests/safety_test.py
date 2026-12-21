@@ -77,6 +77,8 @@ check("negative Content-Length is refused", " 400 " in r.raw("GET /health HTTP/1
 check("another site's Host is refused", " 403 " in r.raw("GET /health HTTP/1.1\r\nHost: evil.example\r\n\r\n"))
 check("Tailscale Host works", " 200 " in r.raw("GET /health HTTP/1.1\r\nHost: studio.tail1234.ts.net:8448\r\n\r\n"))
 check("another site's Origin is refused", " 403 " in r.raw("GET /health HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\r\n"))
+pub, full = r.call("GET", "/health", auth=False)[1], r.call("GET", "/health")[1]
+check("health hides studio details without the key", sorted(pub) == ["ok", "version"] and full.get("activeClientId") == "a", (pub, full))
 check("MCP needs the token", r.call("POST", "/mcp", {}, auth=False)[0] == 401)
 tools = r.call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[1]["result"]["tools"]
 check("MCP lists the six tools", sorted(x["name"] for x in tools) == ["get_status", "list_clients", "preflight", "start_stream", "stop_stream", "switch_client"])
