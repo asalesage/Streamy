@@ -44,6 +44,36 @@ enum Theme {
 
     /// Strong ease-out: most of the change lands in the first few frames.
     static func easeOut(_ duration: Double) -> Animation { .timingCurve(0.23, 1, 0.32, 1, duration: duration) }
+    /// For something already on screen that travels to a new place.
+    static func easeInOut(_ duration: Double) -> Animation { .timingCurve(0.77, 0, 0.175, 1, duration: duration) }
+    /// Hover and enabled colors: quick enough never to trail the pointer.
+    static let tint = Animation.easeOut(duration: 0.12)
+}
+
+// Motion here only ever explains a change: something arrived, left, or turned into something else.
+// Nothing loops or pulses. During a show the numbers and the graph just change; only the small sound bar eases.
+
+/// For changes that move or resize things. Reduce Motion turns them off; plain fades don't need this.
+struct Motion<V: Equatable>: ViewModifier {
+    var animation: Animation
+    var value: V
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View { content.animation(reduceMotion ? nil : animation, value: value) }
+}
+
+/// One symbol turning into another, such as copy into a checkmark.
+struct SymbolSwap<V: Equatable>: ViewModifier {
+    var value: V
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        content.contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+            .animation(Theme.easeOut(0.2), value: value)
+    }
+}
+
+extension View {
+    func motion<V: Equatable>(_ animation: Animation, value: V) -> some View { modifier(Motion(animation: animation, value: value)) }
+    func symbolSwap<V: Equatable>(value: V) -> some View { modifier(SymbolSwap(value: value)) }
 }
 
 /// Five text sizes. Emphasis comes from weight and color, not from a sixth size.
@@ -97,6 +127,8 @@ struct StreamyButtonStyle: ButtonStyle {
                 .frame(minHeight: style.height)
                 .foregroundStyle(isEnabled ? style.text : Theme.textSecondary.opacity(0.7))
                 .background(background, in: RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
+                .animation(Theme.tint, value: hover.on)
+                .animation(Theme.easeOut(0.2), value: isEnabled)
                 .contentShape(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
                 .modifier(PressScale(pressed: configuration.isPressed, scale: style.height > 40 ? 0.985 : 0.97))
                 .onHover { hover.on = $0 }
@@ -124,6 +156,7 @@ struct SoftButtonStyle: ButtonStyle {
                 .padding(style.padding)
                 .frame(width: style.square, height: style.square)
                 .background(style.selected || style.capsule ? (active ? Theme.controlHover : Theme.control) : Theme.control.opacity(active ? 1 : 0), in: shape)
+                .animation(Theme.tint, value: hover.on)
                 .contentShape(shape)
                 .opacity(isEnabled ? 1 : 0.4)
                 .modifier(PressScale(pressed: configuration.isPressed, scale: style.square == nil ? 0.985 : 0.94))
@@ -164,7 +197,7 @@ struct FieldSurface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
         content
-            .background(invalid ? Theme.warning.opacity(0.16) : Theme.control, in: shape)
+            .background(shape.fill(invalid ? Theme.warning.opacity(0.16) : Theme.control).animation(Theme.easeOut(0.2), value: invalid))
             // The system's own focus ring color, only while typing here.
             .background(shape.inset(by: -3).fill(Color(nsColor: .keyboardFocusIndicatorColor)).opacity(focused ? 1 : 0))
     }
@@ -173,14 +206,16 @@ struct FieldSurface: ViewModifier {
 /// Two choices side by side, without the outline the system one draws.
 struct AspectSwitch: View {
     @Binding var aspect: Aspect
+    private let segment = CGSize(width: 52, height: 28)
+    private var index: Int { Aspect.allCases.firstIndex(of: aspect) ?? 0 }
+
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Aspect.allCases, id: \.self) { a in
                 Button { aspect = a } label: {
                     Text(a.rawValue).font(.ui(.caption, .medium).monospacedDigit())
                         .foregroundStyle(a == aspect ? Theme.textPrimary : Theme.textSecondary)
-                        .frame(width: 52, height: 28)
-                        .background(Theme.selected.opacity(a == aspect ? 1 : 0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .frame(width: segment.width, height: segment.height)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -188,6 +223,13 @@ struct AspectSwitch: View {
                 .accessibilityAddTraits(a == aspect ? .isSelected : [])
             }
         }
+        // One thumb that slides, so the eye sees the choice move rather than two halves blink.
+        .background(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.selected)
+                .frame(width: segment.width, height: segment.height)
+                .offset(x: CGFloat(index) * (segment.width + 2))
+        }
+        .motion(Theme.easeInOut(0.2), value: aspect)
         .padding(2)
         .background(Theme.control, in: RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
     }
@@ -213,16 +255,23 @@ enum DotStyle { case healthy, warning, onAir, idle }
 struct StatusDot: View {
     var style: DotStyle
     var size: CGFloat = 8
+    private var color: Color {
+        switch style {
+        case .healthy: return Theme.healthy
+        case .warning: return Theme.warning
+        case .onAir: return Theme.onAir
+        case .idle: return Theme.textSecondary
+        }
+    }
+
+    /// One dot that changes color, so a new status reads as the same light changing.
     var body: some View {
-        Group {
-            switch style {
-            case .healthy: Circle().fill(Theme.healthy)
-            case .warning: Circle().fill(Theme.warning)
-            case .onAir: Circle().fill(Theme.onAir)
-            case .idle: Circle().strokeBorder(Theme.textSecondary, lineWidth: 1.5)
-            }
+        ZStack {
+            Circle().fill(color).opacity(style == .idle ? 0 : 1)
+            Circle().strokeBorder(color, lineWidth: 1.5).opacity(style == .idle ? 1 : 0)
         }
         .frame(width: size, height: size)
+        .animation(Theme.easeOut(0.25), value: style)
         .accessibilityHidden(true)
     }
 }

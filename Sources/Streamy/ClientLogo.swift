@@ -121,6 +121,8 @@ struct LogoEditor: View {
             Button { ui.choosing = true } label: {
                 ClientLogo(name: draft.clientName, path: draft.thumbnailPath, unsaved: draft.newLogo, size: 72)
                     .opacity(ui.targeted ? 0.5 : 1)
+                    .animation(Theme.tint, value: ui.targeted)
+                    .animation(Theme.easeOut(0.2), value: hasLogo)
             }
             .buttonStyle(LogoPressStyle()).accessibilityLabel(hasLogo ? "Change logo" : "Choose logo")
             VStack(alignment: .leading, spacing: 8) {
