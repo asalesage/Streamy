@@ -110,8 +110,12 @@ struct ClientPicker: View {
     private func label(locked: Bool) -> some View {
         HStack(spacing: 10) {
             if let c = model.activeClient { ClientLogo(client: c, size: 28) }
-            Text(name).font(.ui(.heading, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                .contentTransition(.opacity).animation(Theme.easeOut(0.2), value: name)
+            // The old name goes at once, so two names are never read on top of each other.
+            ZStack(alignment: .leading) {
+                Text(name).font(.ui(.heading, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    .id(name).transition(.replacing)
+            }
+            .animation(Theme.easeOut(0.2), value: name)
             Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Theme.textSecondary)
         }
@@ -562,7 +566,7 @@ struct ClientSummaryView: View {
 
     /// What decides the layout here. Text that only changes its wording isn't in it.
     private var layout: [String] {
-        [model.snapshot?.activeClientId ?? "", "\(model.snapshot == nil)", "\(model.isRehearsal)", "\(model.serviceReachable)"]
+        [model.snapshot?.activeClientId ?? "", "\(model.snapshot == nil)", "\(model.isRehearsal)", "\(model.isLocked)", "\(model.serviceReachable)"]
             + (model.snapshot?.destinations ?? []).map { "\($0.id) \($0.status.rawValue)" }
     }
 
@@ -713,7 +717,9 @@ struct DestinationRow: View {
                 .font(.ui(.caption).monospacedDigit())
                 .foregroundStyle(Theme.textSecondary)
             Spacer()
-            Text(label).font(.ui(.caption)).foregroundStyle(labelColor).contentTransition(.opacity)
+            ZStack(alignment: .trailing) {
+                Text(label).font(.ui(.caption)).foregroundStyle(labelColor).id(label).transition(.replacing)
+            }
         }
         .frame(height: 36)
         .animation(Theme.easeOut(0.2), value: dest.status)
