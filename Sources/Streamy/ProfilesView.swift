@@ -329,8 +329,8 @@ struct ProfilesSheet: View {
     }
 
     private func addStream(_ id: String, _ add: () -> Void) {
-        withAnimation(reduceMotion ? nil : Theme.easeOut(0.25), add)
-        vm.justAdded = id
+        // Marked as new before it appears, or its empty fields flash as mistakes.
+        withAnimation(reduceMotion ? nil : Theme.easeOut(0.25)) { vm.justAdded = id; add() }
     }
 
     private func rehearsalSection(_ draft: Binding<ClientDraft>, quiet: Bool) -> some View {

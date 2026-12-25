@@ -71,6 +71,15 @@ struct SymbolSwap<V: Equatable>: ViewModifier {
     }
 }
 
+extension AnyTransition {
+    /// New words where old ones were. The old go at once, so the two are never read on top of each other.
+    static var replacing: AnyTransition { .asymmetric(insertion: .opacity, removal: .identity) }
+    /// Something new between things already there: they move aside first, then it appears in the gap.
+    static func intoGap(_ look: AnyTransition = .opacity) -> AnyTransition {
+        .asymmetric(insertion: look.animation(Theme.easeOut(0.2).delay(0.1)), removal: .identity)
+    }
+}
+
 extension View {
     func motion<V: Equatable>(_ animation: Animation, value: V) -> some View { modifier(Motion(animation: animation, value: value)) }
     func symbolSwap<V: Equatable>(value: V) -> some View { modifier(SymbolSwap(value: value)) }

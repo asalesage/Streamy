@@ -555,10 +555,9 @@ struct ClientSummaryView: View {
     @ObservedObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Settles in from just under full size and leaves faster than it came.
+    /// Settles in from just under full size, once the list has made room for it.
     private var noteTransition: AnyTransition {
-        .asymmetric(insertion: reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97, anchor: .top)),
-                    removal: .opacity.animation(Theme.easeOut(0.14)))
+        reduceMotion ? .replacing : .intoGap(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
     }
 
     /// What decides the layout here. Text that only changes its wording isn't in it.
@@ -570,9 +569,10 @@ struct ClientSummaryView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             if model.snapshot?.activeClientId == nil, model.serviceReachable, model.snapshot != nil, !model.mayBeLive {
-                if model.clients.isEmpty { welcome } else { chooser }
+                if model.clients.isEmpty { welcome.transition(.replacing) } else { chooser.transition(.replacing) }
             } else {
-                loaded
+                // A different client is a different page, so all of it changes together.
+                loaded.id(model.snapshot?.activeClientId).transition(.replacing)
             }
         }
         .motion(Theme.easeOut(0.2), value: layout)
@@ -632,15 +632,12 @@ struct ClientSummaryView: View {
                     }
                 }
             }
-            // A different client is a different header: the old one clears quickly so two names never sit on top of each other.
-            .id(model.snapshot?.activeClientId)
-            .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(Theme.easeOut(0.1))))
             // Trouble comes first: in a small window, anything lower can be scrolled out of sight.
             if let problems = model.snapshot?.problems, model.state.isOnAir, !problems.isEmpty {
                 DegradedNote(problems: problems, live: model.state.isLive).transition(noteTransition)
             }
             // Nothing to choose during a real show.
-            if model.isRehearsal || (model.activeClient?.rehearsal != nil && !model.isLocked) { RehearsalSwitch(model: model) }
+            if model.isRehearsal || (model.activeClient?.rehearsal != nil && !model.isLocked) { RehearsalSwitch(model: model).transition(.intoGap()) }
             let dests = model.snapshot?.destinations ?? []
             if !dests.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -649,6 +646,8 @@ struct ClientSummaryView: View {
                         // Without the service these are only the last known values, so don't claim "Live".
                         DestinationRow(dest: model.serviceReachable ? d : DestinationStatus(id: d.id, platform: d.platform, aspect: d.aspect, status: .unavailable, detail: "The Streamy service isn't running.", reason: .offline), rehearsal: model.isRehearsal, unknown: model.mayBeLive,
                                        explained: model.state.isOnAir && model.snapshot?.problems?.contains { $0.text == d.detail } == true)
+                            .geometryGroup() // Its words and light travel with the row when the row moves.
+                            .transition(.replacing)
                     }
                 }
             }
