@@ -117,6 +117,8 @@ struct ProfilesSheet: View {
 
     @StateObject private var vm = ProfilesVM()
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private let profileStore = ProfileStore()
     private let keyStore = StreamKeyStore()
     private let logoStore = LogoStore()
@@ -247,7 +249,7 @@ struct ProfilesSheet: View {
                                 Spacer()
                                 Button {
                                     let new = ClientDraft.Dest(id: Destination.newID(), platform: "", aspect: .landscape, rtmpURL: "", streamKey: "")
-                                    vm.drafts[idx].destinations.append(new); vm.justAdded = new.id
+                                    addStream(new.id) { vm.drafts[idx].destinations.append(new) }
                                 } label: {
                                     Label("Add Destination", systemImage: "plus").font(.ui(.caption, .medium))
                                 }
@@ -258,7 +260,7 @@ struct ProfilesSheet: View {
                                 DestinationEditor(dest: $dest, quiet: quiet || vm.justAdded == dest.id) {
                                     vm.drafts[idx].destinations.removeAll { $0.id == dest.id }
                                 }
-                                .id(dest.id)
+                                .id(dest.id).transition(cardTransition)
                             }
                         }
 
@@ -285,7 +287,7 @@ struct ProfilesSheet: View {
                 // What was just added is where the work is, so bring all of it into view.
                 .onChange(of: vm.justAdded) { _, id in
                     guard let id else { return }
-                    withAnimation(Theme.easeOut(0.25)) { scroll.scrollTo(id, anchor: .center) }
+                    withAnimation(reduceMotion ? nil : Theme.easeOut(0.25)) { scroll.scrollTo(id, anchor: .center) }
                 }
                 }
                 // Content fades out under the buttons instead of being cut off.
@@ -320,6 +322,17 @@ struct ProfilesSheet: View {
         }
     }
 
+    /// A new card settles in where it was asked for. Removing one is instant on purpose: a card that is still
+    /// fading out would be bound to a stream that's no longer in the list.
+    private var cardTransition: AnyTransition {
+        .asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .top)), removal: .identity)
+    }
+
+    private func addStream(_ id: String, _ add: () -> Void) {
+        // Marked as new before it appears, or its empty fields flash as mistakes.
+        withAnimation(reduceMotion ? nil : Theme.easeOut(0.25)) { vm.justAdded = id; add() }
+    }
+
     private func rehearsalSection(_ draft: Binding<ClientDraft>, quiet: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -328,7 +341,7 @@ struct ProfilesSheet: View {
                 if draft.wrappedValue.rehearsal == nil {
                     Button {
                         let new = ClientDraft.newYouTube()
-                        draft.wrappedValue.rehearsal = new; vm.justAdded = new.id
+                        addStream(new.id) { draft.wrappedValue.rehearsal = new }
                     } label: {
                         Label("Add Rehearsal Stream", systemImage: "plus").font(.ui(.caption, .medium))
                     }
@@ -339,7 +352,7 @@ struct ProfilesSheet: View {
                 .font(.ui(.caption)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             if let dest = Binding(draft.rehearsal) {
                 DestinationEditor(dest: dest, quiet: quiet || vm.justAdded == dest.wrappedValue.id, showsAspect: false) { draft.wrappedValue.rehearsal = nil }
-                    .id(dest.wrappedValue.id)
+                    .id(dest.wrappedValue.id).transition(cardTransition)
                 if let e = draft.wrappedValue.rehearsalError { errorText(e) }
             }
         }
@@ -533,7 +546,7 @@ struct DestinationEditor: View {
                 let keyProblem = problem(dest.streamKey, ClientDraft.keyError)
                 HStack(spacing: 4) {
                     StreamyField(prompt: "Paste the key from the platform", text: $dest.streamKey, invalid: keyProblem != nil, mono: true, secure: !ui.reveal, label: "Stream key")
-                    Button { ui.reveal.toggle() } label: { Image(systemName: ui.reveal ? "eye.slash" : "eye") }
+                    Button { ui.reveal.toggle() } label: { Image(systemName: ui.reveal ? "eye.slash" : "eye").symbolSwap(value: ui.reveal) }
                         .buttonStyle(SoftButtonStyle(square: 28)).help(ui.reveal ? "Hide stream key" : "Reveal stream key")
                         .accessibilityLabel(ui.reveal ? "Hide stream key" : "Reveal stream key")
                     Button {
@@ -547,7 +560,7 @@ struct DestinationEditor: View {
                         }
                         ui.copied = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { ui.copied = false }
-                    } label: { Image(systemName: ui.copied ? "checkmark" : "doc.on.doc") }
+                    } label: { Image(systemName: ui.copied ? "checkmark" : "doc.on.doc").symbolSwap(value: ui.copied) }
                         .buttonStyle(SoftButtonStyle(square: 28)).help("Copy stream key").disabled(dest.streamKey.isEmpty)
                         .accessibilityLabel("Copy stream key")
                 }

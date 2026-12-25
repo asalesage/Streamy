@@ -110,7 +110,12 @@ struct ClientPicker: View {
     private func label(locked: Bool) -> some View {
         HStack(spacing: 10) {
             if let c = model.activeClient { ClientLogo(client: c, size: 28) }
-            Text(name).font(.ui(.heading, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+            // The old name goes at once, so two names are never read on top of each other.
+            ZStack(alignment: .leading) {
+                Text(name).font(.ui(.heading, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    .id(name).transition(.replacing)
+            }
+            .animation(Theme.easeOut(0.2), value: name)
             Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Theme.textSecondary)
         }
@@ -251,6 +256,9 @@ struct ProgramPicture: View {
                 .foregroundStyle(Theme.onVideo).padding(24)
             }
         }
+        // Only the picture arriving, leaving or freezing. Frame to frame it's video, and is never blended.
+        .animation(Theme.easeOut(0.2), value: feed.image == nil)
+        .animation(Theme.easeOut(0.2), value: feed.frozen)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(feed.frozen ? "Program preview, stopped updating" : (feed.image == nil ? "Program preview: \(message)" : "Program preview"))
     }
@@ -300,7 +308,8 @@ struct OnAirPill: View {
     var rehearsal = false
 
     var body: some View {
-        Group {
+        // Leading, so one label fades into the next from the same corner.
+        ZStack(alignment: .leading) {
             switch state {
             case .live(let startedAt) where rehearsal:
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -335,6 +344,7 @@ struct OnAirPill: View {
         }
         .font(.ui(.caption, .semibold).monospacedDigit())
         .tracking(0.4)
+        .animation(Theme.easeOut(0.25), value: "\(state.wire.state) \(mayBeLive) \(rehearsal)")
     }
 
     private func pill(_ text: String, color: Color = Color.white.opacity(0.85)) -> some View {
@@ -377,6 +387,9 @@ struct TelemetryPanel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // The checklist fades into the live numbers and back. The numbers themselves just change.
+        .animation(Theme.easeOut(0.25), value: live || model.mayBeLive)
+        .animation(Theme.easeOut(0.25), value: model.readiness.isEmpty || model.state.isOnAir)
         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         .panel()
     }
@@ -448,6 +461,7 @@ struct SoundMetric: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Theme.control)
                     Capsule().fill(warn ? Theme.warning : Theme.healthy).frame(width: max(0, geo.size.width * fill))
+                        .motion(Theme.easeOut(0.25), value: fill)
                 }
             }
             .frame(width: 88, height: 4).padding(.top, 4)
@@ -534,7 +548,7 @@ struct ActionRail: View {
             .padding(.trailing, -14) // The scroll bar sits in the panel's margin, clear of the labels.
             PrimaryAction(model: model).layoutPriority(1)
         }
-        .animation(Theme.easeOut(0.2), value: model.snapshot?.degradedReasons.isEmpty)
+        .motion(Theme.easeOut(0.2), value: model.snapshot?.problems?.map(\.id) ?? [])
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .panel()
@@ -545,18 +559,27 @@ struct ClientSummaryView: View {
     @ObservedObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Settles in from just under full size and leaves faster than it came.
+    /// Settles in from just under full size, once the list has made room for it.
     private var noteTransition: AnyTransition {
-        .asymmetric(insertion: reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97, anchor: .top)),
-                    removal: .opacity.animation(Theme.easeOut(0.14)))
+        reduceMotion ? .replacing : .intoGap(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
     }
 
-    @ViewBuilder var body: some View {
-        if model.snapshot?.activeClientId == nil, model.serviceReachable, model.snapshot != nil, !model.mayBeLive {
-            if model.clients.isEmpty { welcome } else { chooser }
-        } else {
-            loaded
+    /// What decides the layout here. Text that only changes its wording isn't in it.
+    private var layout: [String] {
+        [model.snapshot?.activeClientId ?? "", "\(model.snapshot == nil)", "\(model.isRehearsal)", "\(model.isLocked)", "\(model.serviceReachable)"]
+            + (model.snapshot?.destinations ?? []).map { "\($0.id) \($0.status.rawValue)" }
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if model.snapshot?.activeClientId == nil, model.serviceReachable, model.snapshot != nil, !model.mayBeLive {
+                if model.clients.isEmpty { welcome.transition(.replacing) } else { chooser.transition(.replacing) }
+            } else {
+                // A different client is a different page, so all of it changes together.
+                loaded.id(model.snapshot?.activeClientId).transition(.replacing)
+            }
         }
+        .motion(Theme.easeOut(0.2), value: layout)
     }
 
     /// First run: say what a client is and offer the one thing to do next.
@@ -618,7 +641,7 @@ struct ClientSummaryView: View {
                 DegradedNote(problems: problems, live: model.state.isLive).transition(noteTransition)
             }
             // Nothing to choose during a real show.
-            if model.isRehearsal || (model.activeClient?.rehearsal != nil && !model.isLocked) { RehearsalSwitch(model: model) }
+            if model.isRehearsal || (model.activeClient?.rehearsal != nil && !model.isLocked) { RehearsalSwitch(model: model).transition(.intoGap()) }
             let dests = model.snapshot?.destinations ?? []
             if !dests.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -627,6 +650,8 @@ struct ClientSummaryView: View {
                         // Without the service these are only the last known values, so don't claim "Live".
                         DestinationRow(dest: model.serviceReachable ? d : DestinationStatus(id: d.id, platform: d.platform, aspect: d.aspect, status: .unavailable, detail: "The Streamy service isn't running.", reason: .offline), rehearsal: model.isRehearsal, unknown: model.mayBeLive,
                                        explained: model.state.isOnAir && model.snapshot?.problems?.contains { $0.text == d.detail } == true)
+                            .geometryGroup() // Its words and light travel with the row when the row moves.
+                            .transition(.replacing)
                     }
                 }
             }
@@ -692,7 +717,9 @@ struct DestinationRow: View {
                 .font(.ui(.caption).monospacedDigit())
                 .foregroundStyle(Theme.textSecondary)
             Spacer()
-            Text(label).font(.ui(.caption)).foregroundStyle(labelColor)
+            ZStack(alignment: .trailing) {
+                Text(label).font(.ui(.caption)).foregroundStyle(labelColor).id(label).transition(.replacing)
+            }
         }
         .frame(height: 36)
         .animation(Theme.easeOut(0.2), value: dest.status)
@@ -822,6 +849,12 @@ struct ReadyCheck: View {
 struct PrimaryAction: View {
     @ObservedObject var model: AppModel
 
+    /// Which button and which lines are showing, not their wording.
+    private var layout: [Bool] {
+        [model.state.isOnAir, model.mayBeLive, model.serviceReachable, model.snapshot?.obsConnected == true, model.leftoverRecording,
+         model.actionError != nil, model.streamError != nil, model.goLiveBlocker != nil]
+    }
+
     private var goLiveLabel: String {
         switch model.progress {
         case .starting: return "Starting…"
@@ -882,11 +915,14 @@ struct PrimaryAction: View {
                 // With a show perhaps still running, the next step is OBS, not another Go Live.
                 Button { model.mayBeLive ? openOBS() : model.requestGoLive() } label: {
                     Text(model.mayBeLive ? "Open OBS" : goLiveLabel).frame(maxWidth: .infinity)
+                        .contentTransition(.opacity).animation(Theme.easeOut(0.2), value: goLiveLabel)
                 }
                 .buttonStyle(StreamyButtonStyle(fill: Theme.textPrimary, text: Theme.canvas, height: 52, size: .heading))
                 .disabled(!model.mayBeLive && (blocker != nil || model.busy))
             }
         }
+        // Go Live fades into End Stream in place, and a new line pushes up without a jump.
+        .motion(Theme.easeOut(0.2), value: layout)
     }
 }
 
