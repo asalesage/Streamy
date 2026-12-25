@@ -189,6 +189,7 @@ The UltraStudio check reads status only and never opens the device. It proves th
 - `python3 tests/relay_test.py`: the relay alone, against fake platforms on this Mac: drops, refusals, a slow platform, restarts, encryption, long shows.
 - `python3 tests/multistream_test.py`: the service and the relay together, with a fake OBS and fake platforms.
 - `python3 tests/failure_rehearsal.py`: breaks things on purpose with the **real** OBS app, in a second copy with its own temporary settings, streaming only to a receiver on this Mac. It cuts the connection, stalls it, kills the service, then freezes and kills that OBS. Your own OBS and its settings aren't used. Don't run it during a show: it uses the same processor.
+- `python3 tests/real_multistream_test.py`: the same second copy of OBS, streaming through the relay to three receivers on this Mac. The same caution applies.
 
 ## Stream Deck (Bitfocus Buttons)
 

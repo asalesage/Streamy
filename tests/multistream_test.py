@@ -55,9 +55,9 @@ time.sleep(1.5); check("nothing is reported wrong", r.problems() == {}, r.st()["
 
 print("-- one drops"); r.sinks[1].down()
 check("it's named, and only it", bool(wait(lambda: list(r.problems()) == ["dest-d-f"])) and r.dests()["YouTube"] == "live" and r.state() == "live", r.st()["problems"])
-print("-- Streamy's service is killed meanwhile"); n = r.sinks[0].video; r.kill(r.svc); time.sleep(1.5); check("the show doesn't notice", r.sinks[0].video > n + 30); r.start_service()
+print("-- Streamy's service is killed meanwhile"); n = r.sinks[0].video; sets = len(r.logged("SET asked")); r.kill(r.svc); time.sleep(1.5); check("the show doesn't notice", r.sinks[0].video > n + 30); r.start_service()
 check("it comes back knowing who has the stream", bool(wait(lambda: r.state() == "live" and r.dests()["YouTube"] == "live" and r.dests()["Facebook"] == "reconnecting")), r.st())
-check("and leaves OBS alone", len(r.logged("SET asked")) == 1, r.logged("SET asked")); check("still locked", r.switch("b")[0] == 409)
+check("and leaves OBS alone", len(r.logged("SET asked")) == sets, r.logged("SET asked")); check("still locked", r.switch("b")[0] == 409)
 r.sinks[1].up(); check("the lost one comes back and the warning clears", bool(wait(lambda: r.dests()["Facebook"] == "live" and r.problems() == {}, 20)), r.st()["problems"])
 print("-- everything drops"); [s.down() for s in r.sinks]
 check("says nobody is receiving it", bool(wait(lambda: "No destination" in r.problems().get("reconnecting", {}).get("text", ""))), r.st()["problems"]); [s.up() for s in r.sinks]
