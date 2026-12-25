@@ -41,7 +41,7 @@ class Rig:
         started.append(self.mock)
     def start_service(self):
         self.svc = subprocess.Popen([f"{BIN}/streamy-service"], stdout=self.log, stderr=self.log, env={**os.environ,
-            "STREAMY_HOME": self.home, "STUDIO_MCP_PORT": str(self.port), "OBS_WS_PORT": str(self.obs), "OBS_WS_PASSWORD": "pw", "STREAMY_FAKE_ATEM": "1", "STREAMY_FAKE_OBS_RUNNING": "1", **self.svcenv})
+            "STREAMY_HOME": self.home, "STUDIO_MCP_PORT": str(self.port), "STREAMY_RELAY_PORT": str(self.port + 1000), "OBS_WS_PORT": str(self.obs), "OBS_WS_PASSWORD": "pw", "STREAMY_FAKE_ATEM": "1", "STREAMY_FAKE_OBS_RUNNING": "1", **self.svcenv})
         started.append(self.svc)
         assert wait(lambda: self.call("GET", "/health", auth=False)[0] == 200), "service did not start"
     def call(self, m, path, body=None, auth=True):

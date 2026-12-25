@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 1.2.0" src="https://img.shields.io/badge/version-1.2.0-ff643e?style=flat-square">
+  <img alt="Version 1.3.0" src="https://img.shields.io/badge/version-1.3.0-ff643e?style=flat-square">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-101626?style=flat-square&logo=apple&logoColor=white">
   <img alt="Swift 6" src="https://img.shields.io/badge/Swift-6-101626?style=flat-square&logo=swift&logoColor=white">
   <img alt="OBS WebSocket v5" src="https://img.shields.io/badge/OBS_WebSocket-v5-101626?style=flat-square&logo=obsstudio&logoColor=white">
@@ -36,11 +36,16 @@ Streamy is a calm macOS control surface (SwiftUI) and MCP server that sits in fr
  Stream Deck (Bitfocus Companion) ─┐
  AI agents (MCP over Tailscale) ───┼─► streamy-service :3848 ─► OBS WebSocket v5 :4455 ──► OBS ──► RTMP
  Streamy app ──────────────────────┘     (one controller, one state)
+
+ With two or more 16:9 destinations:   OBS ──► streamy-relay :3849 (this Mac only) ──┬─► YouTube
+                                                                                     ├─► Facebook
+                                                                                     └─► …
 ```
 
 - **streamy-service** is the only process that controls OBS. It runs as a LaunchAgent (`io.github.asalesage.streamy.service`), starts at login and restarts if it crashes.
+- **streamy-relay** sends one OBS stream to several places at once. It is a LaunchAgent of its own (`io.github.asalesage.streamy.relay`), so restarting the service never interrupts a show.
 - **The app** is a client of streamy-service. The app, the Stream Deck and any AI agent therefore always see the same client, stream state and telemetry.
-- Both are written in Swift and share one core (`Sources/StreamyCore`). It needs no Xcode or Node: everything builds with SwiftPM using the Command Line Tools.
+- All three are written in Swift and share one core (`Sources/StreamyCore`). It needs no Xcode or Node: everything builds with SwiftPM using the Command Line Tools.
 
 ## Data
 
@@ -50,9 +55,10 @@ Streamy is a calm macOS control surface (SwiftUI) and MCP server that sits in fr
 | Stream keys | `…/secrets/stream-keys.json` (file 0600, folder 0700). Never logged and never returned by any API. |
 | API key | `…/.env` → `STUDIO_MCP_API_KEY=…` (0600, generated on first run) |
 | Loaded client | `…/state.json` |
-| Service log | `…/logs/streamy-service.log` |
+| What the relay sends where | `…/secrets/relay-plan.json` (0600). Holds no stream keys. |
+| Logs | `…/logs/streamy-service.log`, `…/logs/streamy-relay.log`. No keys or addresses. |
 
-Stream Deck and AI agent setups use that API key. To change the port, set `STUDIO_MCP_PORT` in the same file.
+Stream Deck and AI agent setups use that API key. To change the ports, set `STUDIO_MCP_PORT` (service) or `STREAMY_RELAY_PORT` (relay) in the same file.
 
 Streamy uses a 0600 secrets file rather than the Keychain on purpose. The app and the background service are separate unsigned binaries, so with Keychain items macOS would interrupt with an access prompt on every login.
 
@@ -67,8 +73,8 @@ Optional: `"recordShows": true`, and `"rehearsal": {…}`, a destination of its 
 
 ```bash
 ./scripts/build-app.sh      # release build → dist/
-./scripts/install.sh        # builds, then app → ~/Applications, service → LaunchAgent (refuses while on air)
-./scripts/uninstall.sh      # removes app + service, keeps profiles/keys/.env
+./scripts/install.sh        # builds, then app → ~/Applications, service and relay → LaunchAgents (refuses while on air)
+./scripts/uninstall.sh      # removes app, service and relay, keeps profiles/keys/.env
 ./scripts/tailscale-serve.sh  # tailnet-only HTTPS on :8448 (never Funnel), won't overwrite existing entries
 ```
 
@@ -83,7 +89,7 @@ The app icon is built from `Resources/AppIcon-source.png` by `swift scripts/make
 - **First run:** with no clients, the right side says so and offers Add Client. With clients but none loaded, it lists them to pick from.
 - **Off air, the bottom panel is a readiness check:** OBS, ATEM, client, destination and sound, each green or amber, so everything Go Live needs is visible before you press it. Sound is a hint, not a gate: a quiet room before the show is normal, so "Silent" never blocks Go Live.
 - **Sound.** Streamy reads OBS's audio meters. On air, a Sound reading sits beside bitrate and dropped frames, and after 10 seconds of silence it warns "No sound for N s". It never stops a stream. It is one level for the whole program, not a mixer.
-- **Warnings.** On air, whatever is wrong is listed under the client's name, worst first, with what to do: live to the wrong place, OBS not answering, reconnecting, silence, ATEM out of the picture, dropped frames, a falling bitrate, an overloaded Mac, a failed recording, a nearly full disk. The menu bar and the Stream Deck name the worst one.
+- **Warnings.** On air, whatever is wrong is listed under the client's name, worst first, with what to do: live to the wrong place, OBS not answering, a destination that dropped or refused the stream, reconnecting, silence, ATEM out of the picture, dropped frames, a falling bitrate, an overloaded Mac, a failed recording, a nearly full disk. The menu bar and the Stream Deck name the worst one.
 - **Safety recording.** With "Record every show" on, OBS records to this Mac while the stream runs. Streamy only stops a recording it started. If the stream ends by itself the recording keeps going, and "Stop Recording" appears above Go Live. A recording that can't start is a warning; it never holds up a show.
 - **Rehearsal.** Give a client a separate private or unlisted stream in Profiles and a Rehearsal switch appears. A rehearsal is amber, never red, refuses to use a key that belongs to a show, and goes back to the real show when you end it. Streamy can't see whether a platform has that stream set to private.
 - **Go Live sheet.** It shows the picture, the sound level, the destinations and your notes, so the last look is at the real thing.
@@ -130,7 +136,24 @@ Query parameters also work for simple buttons, e.g. `POST /api/stop-stream?confi
 
 ## How destinations reach OBS
 
-On `switch_client` (standby only), and again right before Go Live, the client's **first 16:9 destination** is written into OBS's own stream settings (`SetStreamServiceSettings`, custom RTMP). **Additional 16:9 destinations and all 9:16 destinations need Aitum Multistream / Aitum Vertical.** Streamy doesn't drive them yet. The app shows those destinations as "Needs plugin", and the Go Live sheet lists them under "Not included", so nobody assumes they're streaming. Support would go in `StreamController.applyDestinations`.
+Destinations are loaded on `switch_client` (standby only) and again right before Go Live.
+
+- **One 16:9 destination:** it is written into OBS's own stream settings, and OBS streams straight to it.
+- **Two or more:** OBS streams once, to `streamy-relay` on this Mac, and the relay passes the same video to every one of them. Nothing is encoded again, so the extra load on the Mac is small and no OBS plugin is needed.
+- **9:16 destinations** need a vertical picture, which means Aitum Vertical in OBS. Streamy doesn't drive it yet. They show as "Needs plugin" or "Set up in OBS", and the Go Live sheet lists them under "Not included".
+
+**Upload speed is the limit.** Each destination is a full upload of its own: 6 Mbps to three places needs 18 Mbps, plus room to spare.
+
+On air, each destination stands alone:
+
+- One that drops is retried until it's back while the others carry on. It shows "Reconnecting" and a warning names it.
+- One that refuses the stream, usually a wrong or expired key, says so. The show goes out to the rest.
+- One that is too slow loses frames by itself, with its own warning.
+- OBS is told it's live only once at least one destination has accepted the stream.
+
+**If the relay isn't running,** the first destination still loads straight into OBS and the others show "Relay off". If it stops after they were loaded, Go Live refuses once and names who would be left out.
+
+In `/api/status`, a destination's `status` can also be `connecting`, `reason` can be `relayOff` or `notInShow`, and `multistream.relay` says whether the relay is answering.
 
 ## ATEM health
 
@@ -163,6 +186,8 @@ The UltraStudio check reads status only and never opens the device. It proves th
 `swift build && python3 tests/safety_test.py` runs the real service against `mock-obs` in a temporary data folder (ports 3859–3861 and 4466–4468). It covers slow connections, stops, crashes, the web and MCP gates, and takes a few minutes. It never touches the installed service, your profiles or OBS.
 
 - `python3 tests/trouble_test.py`: warnings, recording and rehearsal, on the same fake OBS. Safe to run beside the first.
+- `python3 tests/relay_test.py`: the relay alone, against fake platforms on this Mac: drops, refusals, a slow platform, restarts, encryption, long shows.
+- `python3 tests/multistream_test.py`: the service and the relay together, with a fake OBS and fake platforms.
 - `python3 tests/failure_rehearsal.py`: breaks things on purpose with the **real** OBS app, in a second copy with its own temporary settings, streaming only to a receiver on this Mac. It cuts the connection, stalls it, kills the service, then freezes and kills that OBS. Your own OBS and its settings aren't used. Don't run it during a show: it uses the same processor.
 
 ## Stream Deck (Bitfocus Buttons)

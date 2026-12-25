@@ -53,11 +53,11 @@ public struct StreamWire: Codable, Equatable, Sendable {
 }
 
 public enum DestinationState: String, Codable, Sendable {
-    case ready, live, reconnecting, error, unavailable
+    case ready, connecting, live, reconnecting, error, unavailable
 }
 
 /// Why a destination is unavailable. `detail` is only for people to read; code must use this.
-public enum UnavailableReason: String, Codable, Sendable { case offline, needsPlugin, setUpInOBS }
+public enum UnavailableReason: String, Codable, Sendable { case offline, needsPlugin, setUpInOBS, relayOff, notInShow }
 
 public struct DestinationStatus: Codable, Equatable, Identifiable, Sendable {
     public var id: String
@@ -134,10 +134,11 @@ public struct RecordingStatus: Codable, Equatable, Sendable {
 }
 
 public struct MultistreamSupport: Codable, Equatable, Sendable {
-    public var aitumMultistream: Bool
+    /// Streamy's own relay is answering, so more than one 16:9 destination can be reached. Only checked for a client that has more than one.
+    public var relay: Bool
     public var aitumVertical: Bool
-    public init(aitumMultistream: Bool, aitumVertical: Bool) {
-        self.aitumMultistream = aitumMultistream; self.aitumVertical = aitumVertical
+    public init(relay: Bool, aitumVertical: Bool) {
+        self.relay = relay; self.aitumVertical = aitumVertical
     }
 }
 

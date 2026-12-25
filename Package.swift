@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "Streamy", targets: ["Streamy"]),
         .executable(name: "streamy-service", targets: ["streamy-service"]),
+        .executable(name: "streamy-relay", targets: ["streamy-relay"]),
         .executable(name: "mock-obs", targets: ["mock-obs"]),
     ],
     targets: [
@@ -14,6 +15,7 @@ let package = Package(
         .target(name: "StreamyCore", dependencies: ["CDeckLink"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "Streamy", dependencies: ["StreamyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "streamy-service", dependencies: ["StreamyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "streamy-relay", dependencies: ["StreamyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "mock-obs", dependencies: ["StreamyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "core-checks", dependencies: ["StreamyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ]

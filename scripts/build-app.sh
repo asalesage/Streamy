@@ -4,12 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release --product Streamy
 swift build -c release --product streamy-service
+swift build -c release --product streamy-relay
 BIN=$(swift build -c release --show-bin-path)
 VERSION=$(sed -n 's/.*static let version = "\(.*\)"/\1/p' Sources/StreamyCore/Storage.swift)
 APP="dist/Streamy.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Streamy" "$APP/Contents/MacOS/Streamy"
 cp "$BIN/streamy-service" dist/streamy-service
+cp "$BIN/streamy-relay" dist/streamy-relay
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -32,4 +34,5 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --sign - "$APP" >/dev/null
 codesign --force --sign - dist/streamy-service >/dev/null
-echo "Built: $APP and dist/streamy-service ($VERSION)"
+codesign --force --sign - dist/streamy-relay >/dev/null
+echo "Built: $APP, dist/streamy-service and dist/streamy-relay ($VERSION)"

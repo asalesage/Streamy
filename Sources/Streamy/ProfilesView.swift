@@ -256,6 +256,10 @@ struct ProfilesSheet: View {
                                 .buttonStyle(SoftButtonStyle(padding: 6))
                             }
                             if let e = vm.drafts[idx].destinationsError { errorText(e) }
+                            if vm.drafts[idx].destinations.filter({ $0.aspect == .landscape }).count > 1 {
+                                Text("Go Live streams to every 16:9 destination at once. Each one is a separate upload, so \(vm.drafts[idx].destinations.filter { $0.aspect == .landscape }.count) of them need that many times the bitrate.")
+                                    .font(.ui(.caption)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                            }
                             ForEach($vm.drafts[idx].destinations) { $dest in
                                 DestinationEditor(dest: $dest, quiet: quiet || vm.justAdded == dest.id) {
                                     vm.drafts[idx].destinations.removeAll { $0.id == dest.id }
