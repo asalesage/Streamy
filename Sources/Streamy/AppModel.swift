@@ -407,7 +407,7 @@ final class AppModel: ObservableObject {
         let internet = "Check this Mac's internet connection."
         var dests: [DestinationStatus] = [
             DestinationStatus(id: "m-yt", platform: "YouTube", aspect: .landscape, status: .ready),
-            DestinationStatus(id: "m-fb", platform: "Facebook", aspect: .landscape, status: .unavailable, detail: "Extra destinations need the Aitum Multistream plugin.", reason: .needsPlugin),
+            DestinationStatus(id: "m-fb", platform: "Facebook", aspect: .landscape, status: .ready),
             DestinationStatus(id: "m-ig", platform: "Instagram", aspect: .vertical, status: .unavailable, detail: "9:16 needs the Aitum Vertical plugin.", reason: .needsPlugin),
         ]
         var stream = StreamWire(state: "standby")
@@ -442,7 +442,7 @@ final class AppModel: ObservableObject {
             stream = StreamWire(state: "error", reason: "The stream ended, but not from here. Check OBS.")
         case .onAir:
             stream = StreamWire(state: "live", startedAt: Date().addingTimeInterval(-(42 * 60 + 18)))
-            dests[0].status = .live
+            dests[0].status = .live; dests[1].status = .live
             telemetry = Telemetry(bitrateKbps: 6012, fps: 30, droppedFrames: 0, totalFrames: 76_140, recentDroppedPercent: 0)
             telemetry.audioPeakDb = -11
             bitrateHistory = Self.mockBitrate(dipping: false)
@@ -450,6 +450,7 @@ final class AppModel: ObservableObject {
             let detail = "OBS is live, but not to \(c.clientName)'s YouTube"
             stream = StreamWire(state: "live", startedAt: Date().addingTimeInterval(-74))
             dests[0].status = .error; dests[0].detail = detail
+            dests[1].status = .unavailable; dests[1].detail = "This show was started without Facebook."; dests[1].reason = .notInShow
             telemetry = Telemetry(bitrateKbps: 6012, fps: 30, droppedFrames: 0, totalFrames: 2_220, recentDroppedPercent: 0)
             telemetry.audioPeakDb = -100; telemetry.audioSilentSeconds = 12
             bitrateHistory = Self.mockBitrate(dipping: false)
@@ -458,7 +459,7 @@ final class AppModel: ObservableObject {
             reasons = problems.map(\.text)
         case .degraded, .crowded:
             stream = StreamWire(state: "live", startedAt: Date().addingTimeInterval(-(1 * 3600 + 5 * 60 + 9)))
-            dests[0].status = .live
+            dests[0].status = .live; dests[1].status = .reconnecting; dests[1].detail = "Facebook closed the connection."
             telemetry = Telemetry(bitrateKbps: 2140, fps: 29.4, droppedFrames: 312, totalFrames: 117_270, recentDroppedPercent: 3.2)
             telemetry.audioPeakDb = -100; telemetry.audioSilentSeconds = 34
             telemetry.bitrateLow = true
@@ -466,6 +467,7 @@ final class AppModel: ObservableObject {
             problems = [Problem(id: "silence", text: "No sound for 34 s", hint: "Check the sound desk and the audio source in OBS."),
                         Problem(id: "dropping", text: "Dropping 3.2% of frames", hint: internet),
                         Problem(id: "bitrate", text: "Bitrate dropped to 2.1 Mbps", hint: internet)]
+            if m == .degraded { problems.insert(Problem(id: "dest-m-fb", text: "Facebook closed the connection.", hint: "The others are fine. It's retried until it works."), at: 0) }
             reasons = problems.map(\.text)
             if m == .crowded {
                 c.clientName = "The Greater Riverside Community Fellowship Podcast Network of Fairview"
@@ -474,7 +476,7 @@ final class AppModel: ObservableObject {
                 }
                 problems.append(Problem(id: "destination", text: "A destination has a problem", hint: "See Destinations."))
                 reasons = problems.map(\.text)
-                actionError = "Preflight failed — ATEM signal: No video coming into UltraStudio HD Mini; Primary destination ready: YouTube isn't loaded in OBS. Reload the client."
+                actionError = "Preflight failed — ATEM signal: No video coming into UltraStudio HD Mini; Destination ready: YouTube isn't loaded in OBS. Reload the client."
             }
         case .error:
             obs = false
@@ -487,7 +489,7 @@ final class AppModel: ObservableObject {
             obsConnected: obs, obsDetail: obs ? nil : "OBS WebSocket is off. Turn it on in OBS → Tools → WebSocket Server Settings.",
             atem: atem, activeClientId: loaded ? c.id : nil, activeClientName: loaded ? c.clientName : nil, showTitle: loaded ? c.showTitle : nil,
             stream: stream, telemetry: telemetry, destinations: dests, degraded: !reasons.isEmpty, degradedReasons: reasons,
-            multistream: MultistreamSupport(aitumMultistream: true, aitumVertical: true), updatedAt: Date(), onAirUnverified: m == .linkLost, lastShow: lastShow,
+            multistream: MultistreamSupport(relay: true, aitumVertical: true), updatedAt: Date(), onAirUnverified: m == .linkLost, lastShow: lastShow,
             problems: problems, recording: obs && loaded ? RecordingStatus(active: m == .streamFailed || stream.streamState.isOnAir, wanted: true, startedHere: true, freeGB: 3_500) : nil, rehearsal: rehearsal)
         goLiveClient = (c.id, c.clientName, rehearsal)
         if m == .linkLost { atem.signal = false }

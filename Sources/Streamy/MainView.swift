@@ -730,7 +730,7 @@ struct DestinationRow: View {
         case .ready: return .healthy
         case .live: return rehearsal ? .healthy : .onAir // Red is for a real show.
         case .reconnecting, .error: return .warning
-        case .unavailable: return .idle
+        case .connecting, .unavailable: return .idle
         }
     }
 
@@ -738,12 +738,15 @@ struct DestinationRow: View {
         switch dest.status {
         case .ready: return "Ready"
         case .live: return rehearsal ? "Rehearsing" : "Live"
+        case .connecting: return "Connecting"
         case .reconnecting: return "Reconnecting"
         case .error: return "Error"
         case .unavailable:
             switch dest.reason {
             case .needsPlugin: return "Needs plugin"
             case .setUpInOBS: return "Set up in OBS"
+            case .relayOff: return "Relay off"
+            case .notInShow: return "Not in this show"
             case .offline: return unknown ? "Unknown" : "Offline"
             case nil: return "Not set up"
             }
@@ -1020,7 +1023,7 @@ struct StopSheet: View {
 
     var body: some View {
         let name = model.snapshot?.activeClientName ?? "this client"
-        let live = (model.snapshot?.destinations ?? []).filter { $0.status == .live || $0.status == .reconnecting }
+        let live = (model.snapshot?.destinations ?? []).filter { [.live, .connecting, .reconnecting].contains($0.status) }
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 14) {
                 if let c = model.activeClient { ClientLogo(client: c, size: 56) }

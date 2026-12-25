@@ -6,52 +6,20 @@ Usage: python3 tests/failure_rehearsal.py [bin-dir]"""
 import os, sys
 os.environ["RIG_PORT"], os.environ["RIG_OBS"] = "3919", "4519"
 sys.path.insert(0, os.path.dirname(__file__))
-from rig import *
+from real_obs import *
 from rtmp_sink import Sink
-import glob, signal
-SERVER, WS, PW = "rtmp://127.0.0.1:19350/live", 4519, "rehearsal-" + os.urandom(6).hex()
-fake = tempfile.mkdtemp(prefix="streamy-obs-home-"); cfg = fake + "/Library/Application Support/obs-studio"; movies = fake + "/Movies"
-sink = Sink(19350); t00 = time.time()
-def say(x): print(f"-- [{time.time() - t00:5.1f}s] {x}", flush=True)
-
-def write(path, text): os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w").write(text)
-version = int(subprocess.run(["defaults", "read", "/Applications/OBS.app/Contents/Info", "CFBundleShortVersionString"], capture_output=True, text=True).stdout.split(".")[0])
-ini = f"[General]\nFirstRun=true\nLastVersion={version << 24}\nInfoIncrement=99\nEnableAutoUpdates=false\nMacOSPermissionsDialogLastShown=99\n[Basic]\nProfile=Rehearsal\nProfileDir=Rehearsal\nSceneCollection=Rehearsal\nSceneCollectionFile=Rehearsal\n"
-write(cfg + "/global.ini", ini); write(cfg + "/user.ini", ini)
-os.makedirs(movies)
-write(cfg + "/basic/profiles/Rehearsal/basic.ini", f"[General]\nName=Rehearsal\n[Output]\nMode=Simple\nReconnect=true\nRetryDelay=2\nMaxRetries=25\n[SimpleOutput]\nFilePath={movies}\nRecFormat2=mkv\nVBitrate=2500\nStreamEncoder=x264\nRecQuality=Stream\n[Video]\nBaseCX=1280\nBaseCY=720\nOutputCX=1280\nOutputCY=720\nFPSCommon=30\n")
-write(cfg + "/plugin_config/obs-websocket/config.json", json.dumps({"alerts_enabled": False, "auth_required": True, "first_load": False, "server_enabled": True, "server_password": PW, "server_port": WS}))
-# One capture-card source named after a card this Mac doesn't have, standing in for the ATEM, and no audio devices: no camera or microphone is ever opened.
-write(cfg + "/basic/scenes/Rehearsal.json", json.dumps({"name": "Rehearsal", "current_scene": "Scene", "current_program_scene": "Scene", "scene_order": [{"name": "Scene"}],
-    "sources": [{"id": "scene", "name": "Scene", "settings": {"id_counter": 1, "items": [{"name": "ATEM", "id": 1, "visible": True, "scale": {"x": 1.0, "y": 1.0}, "pos": {"x": 0.0, "y": 0.0}}]}},
-                {"id": "decklink-input", "name": "ATEM", "settings": {"device_name": "UltraStudio HD Mini", "device_hash": "rehearsal_UltraStudio HD Mini"}}]}))
-card = fake + "/card"; write(card, "locked")
-
-def obs_pids(): return {int(p) for p in subprocess.run(["pgrep", "-x", "OBS"], capture_output=True, text=True).stdout.split()}
-mine = None
-def launch_obs():
-    global mine
-    for f in glob.glob(cfg + "/.sentinel/*"): os.remove(f)  # Otherwise a killed OBS opens next time with a question.
-    before = obs_pids()
-    subprocess.run(["open", "-n", "-g", "-a", "/Applications/OBS.app", "--env", f"CFFIXED_USER_HOME={fake}", "--args", "--multi", "--disable-updater", "--disable-missing-files-check"], check=True)
-    new = wait(lambda: obs_pids() - before, 20); assert new and len(new) == 1, "the second OBS didn't start"
-    mine = new.pop()
-    assert wait(lambda: socket.create_connection(("127.0.0.1", WS), 1).close() or True, 40), "the second OBS didn't open its control port"
-def kill_obs():
-    if mine and mine in obs_pids(): os.kill(mine, signal.SIGKILL); wait(lambda: mine not in obs_pids())
-atexit.register(kill_obs); atexit.register(sink.down)
+SERVER, sink = "rtmp://127.0.0.1:19350/live", Sink(19350); atexit.register(sink.down)
 
 class RealRig(Rig):
     def start_mock(self, **_): self.mock = None
     def go(self, c="a"):
         # The last look before anything is sent: OBS itself must be pointed at this Mac.
         assert wait(lambda: self.st()["destinations"][0]["status"] == "ready"), self.st()["destinations"]
-        saved = json.load(open(cfg + "/basic/profiles/Rehearsal/service.json"))["settings"]["server"]
-        assert saved == SERVER, "OBS isn't pointed at this Mac; refusing to start"
+        assert loaded_server() == SERVER, "OBS isn't pointed at this Mac; refusing to start"
         return super().go(c)
 
-sink.up(); launch_obs(); say(f"second OBS is running (pid {mine})")
-r = RealRig({"STREAMY_FAKE_OBS_RUNNING": f"pid:{mine}", "OBS_WS_PASSWORD": PW, "STREAMY_FAKE_ATEM": "0", "STREAMY_FAKE_ULTRASTUDIO": card})
+sink.up(); launch_obs(); say(f"second OBS is running (pid {own.pid})")
+r = RealRig(rig_env())
 for c in "abv":
     f = f"{r.home}/profiles/{c}.json"; p = json.load(open(f)); p["destinations"][0]["rtmpURL"] = SERVER; p["recordShows"] = True; json.dump(p, open(f, "w"))
 ids = lambda: [p["id"] for p in r.st()["problems"]]
@@ -82,16 +50,16 @@ say("Streamy's service is killed"); n = sink.video; r.kill(r.svc); time.sleep(3)
 check("the stream doesn't notice", sink.video > n + 60 and sink.receiving, sink.video - n); r.start_service()
 check("it comes back knowing the show is live", bool(r.live()) and r.st()["activeClientId"] == "a" and r.switch("b")[0] == 409, r.st()["stream"])
 
-say("OBS freezes"); os.kill(mine, signal.SIGSTOP); t = time.time()
+say("OBS freezes"); os.kill(own.pid, signal.SIGSTOP); t = time.time()
 check("says OBS isn't answering", bool(wait(lambda: "obs-hung" in ids() or r.st().get("onAirUnverified"), 25)), r.st()["problems"]); say(f"noticed after {time.time() - t:.1f}s")
-os.kill(mine, signal.SIGCONT); check("and recovers", bool(wait(lambda: r.state() == "live" and "obs-hung" not in ids() and sink.receiving, 60)), r.st()["stream"])
+os.kill(own.pid, signal.SIGCONT); check("and recovers", bool(wait(lambda: r.state() == "live" and "obs-hung" not in ids() and sink.receiving, 60)), r.st()["stream"])
 
 say("OBS is killed on air"); t = time.time(); kill_obs()
 check("says OBS quit during the show", bool(wait(lambda: "OBS quit during the show" in r.st()["stream"].get("reason", ""), 30)), r.st()["stream"]); say(f"noticed after {time.time() - t:.1f}s")
 show = r.st().get("lastShow") or {}; check("the show is written up", show.get("endedUnexpectedly") is True and show.get("totalFrames", 0) > 300, show)
 files = glob.glob(movies + "/*.mkv"); check("the recording survives", len(files) == 1 and os.path.getsize(files[0]) > 100_000, [(os.path.basename(f), os.path.getsize(f)) for f in files])
 
-say("OBS is opened again"); launch_obs(); r.kill(r.svc); r.svcenv["STREAMY_FAKE_OBS_RUNNING"] = f"pid:{mine}"; r.start_service(); r.connected()
+say("OBS is opened again"); launch_obs(); r.kill(r.svc); r.svcenv["STREAMY_FAKE_OBS_RUNNING"] = f"pid:{own.pid}"; r.start_service(); r.connected()
 check("nothing starts by itself", r.state() != "live" and not sink.receiving, r.st()["stream"])
 n = sink.video; check("goes live again", r.go()[0] == 200 and bool(r.live()) and bool(wait(lambda: sink.video > n + 60, 15)), r.st()["stream"])
 wait(lambda: r.st()["recording"]["active"], 10)

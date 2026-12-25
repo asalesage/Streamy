@@ -2,7 +2,7 @@ import Foundation
 
 /// One version for the app, the service and the MCP handshake. scripts/build-app.sh reads it from here.
 public enum StreamyInfo {
-    public static let version = "1.2.0"
+    public static let version = "1.3.0"
     /// The background service's launchd name. STREAMY_SERVICE_LABEL replaces it in tests only.
     public static var serviceLabel: String {
         ProcessInfo.processInfo.environment["STREAMY_SERVICE_LABEL"] ?? "io.github.asalesage.streamy.service"
@@ -335,6 +335,13 @@ public enum StreamyEnv {
     public static var port: UInt16 {
         if let p = ProcessInfo.processInfo.environment[portKey].flatMap(UInt16.init) { return p }
         return read()[portKey].flatMap(UInt16.init) ?? defaultPort
+    }
+
+    public static let relayPortKey = "STREAMY_RELAY_PORT"
+    public static let defaultRelayPort: UInt16 = 3849
+    public static var relayPort: UInt16 {
+        if let p = ProcessInfo.processInfo.environment[relayPortKey].flatMap(UInt16.init) { return p }
+        return read()[relayPortKey].flatMap(UInt16.init) ?? defaultRelayPort
     }
 
     /// Returns the token, generating one (32 random bytes) into a 0600 .env on first run.

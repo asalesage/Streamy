@@ -71,7 +71,6 @@ public enum PluginProbe {
         }
         return false
     }
-    public static var aitumMultistream: Bool { installed("aitum-multistream") || installed("aitum_multistream") }
     public static var aitumVertical: Bool { installed("aitum-vertical") || installed("vertical-canvas") }
 }
 
@@ -190,12 +189,24 @@ public actor StreamController {
     // ATEM / plugins
     private var atem = AtemHealth(signal: false, deviceConnected: false, detail: "Checking ATEM…")
     private var lastAtemCheck = Date.distantPast
-    private var multistream = MultistreamSupport(aitumMultistream: false, aitumVertical: false)
+    private var multistream = MultistreamSupport(relay: false, aitumVertical: false)
 
     // What OBS's own stream output is pointed at (server only; never the key).
     private var obsServiceServer: String?
     /// The destination whose key OBS holds. An id, not a yes or no: a rehearsal and a show often share a server address.
     private var obsServiceKeyFor: String?
+
+    // The relay that carries a show to more than one destination.
+    private var plan = RelayPlan.load()
+    /// OBS is pointed at the relay, with this session.
+    private var obsRelaySession: String?
+    /// Its last answer about the plan. Kept through a missed answer or two.
+    private var relay: RelayStatus?
+    private var relayMisses = 0
+    /// Per destination: recent counts of frames offered and left out, to tell a slow one now from one that was slow earlier.
+    private var relayHistory: [String: [(at: Date, dropped: Int, total: Int)]] = [:]
+    /// The most any one destination has missed this show.
+    private var relayDropped = 0
 
     private var loopTask: Task<Void, Never>?
 
@@ -223,7 +234,7 @@ public actor StreamController {
                 }
             }
         }
-        multistream = MultistreamSupport(aitumMultistream: PluginProbe.aitumMultistream, aitumVertical: PluginProbe.aitumVertical)
+        multistream.aitumVertical = PluginProbe.aitumVertical
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
@@ -274,6 +285,7 @@ public actor StreamController {
             return
         }
         await pollStream()
+        await pollRelay()
         // One missed answer mustn't leave a show in the wrong place unnoticed.
         if outputActive, obsServiceServer == nil, Date().timeIntervalSince(lastStatusAt) < 2 { await refreshServiceSettings() }
         await loadDestinationAfterConnect()
@@ -286,7 +298,7 @@ public actor StreamController {
         guard needsDestinationLoad, obs.isIdentified, idlePolls >= 1, !commandInFlight else { return }
         guard !outputActive, !onAirLatched, pendingStart == nil, startingBlock == nil else { return }
         needsDestinationLoad = false
-        guard let client = activeProfile, let primary = client.primaryDestination, !primaryLoaded(primary) else { return }
+        guard let client = activeProfile, let primary = client.primaryDestination, !loadedAsWanted(client, primary) else { return }
         do { try await exclusively { try await applyDestinations(client) } }
         catch { log("Couldn't load \(client.id) into OBS: \(error.localizedDescription)") }
     }
@@ -370,7 +382,7 @@ public actor StreamController {
         outputActive = false; outputReconnecting = false; liveStartedAt = nil; obsStartingAt = nil
         pendingStart = nil; pendingStop = nil; stopRequestedAt = nil; idlePolls = 0
         stopWhenLive = false; stopAcknowledged = false; lateStart = nil
-        lastBytes = nil; frameHistory = []; bitrateHistory = []
+        lastBytes = nil; frameHistory = []; bitrateHistory = []; relayHistory = [:]
         setOnAir(false)
         // After a surprise the recording is the only copy, so it keeps rolling until someone decides.
         // A later "stopped" from OBS, such as a failed retry there, isn't that decision.
@@ -399,13 +411,13 @@ public actor StreamController {
 
     /// Writes up the show in progress, whichever way it ended, and clears its running totals so none reach the next one.
     private func endShow(unexpected: Bool) {
-        defer { showBitrate = (0, 0); showFrames = (0, 0); showSilentSeconds = 0; lastFrames = nil; lastLiveAt = nil }
+        defer { showBitrate = (0, 0); showFrames = (0, 0); relayDropped = 0; showSilentSeconds = 0; lastFrames = nil; lastLiveAt = nil }
         guard let started = persisted.liveSince ?? liveStartedAt else { return }
         let end = (lastLiveAt ?? persisted.lastLive).map { Date().timeIntervalSince($0) > 5 ? $0 : Date() } ?? Date()
         let show = ShowSummary(
             clientName: activeProfile?.clientName, startedAt: started, endedAt: max(end, started),
             averageBitrateKbps: showBitrate.count > 0 ? showBitrate.sum / Double(showBitrate.count) : nil,
-            droppedFrames: showFrames.skipped, totalFrames: showFrames.total,
+            droppedFrames: max(showFrames.skipped, relayDropped), totalFrames: showFrames.total,
             silentSeconds: showSilentSeconds, endedUnexpectedly: unexpected, rehearsal: persisted.rehearsal == true)
         lastShow = show
         log(String(format: "%@ ended: %@, %d s, avg %.0f kbps, dropped %d of %d frames, %d s silent%@",
@@ -624,7 +636,7 @@ public actor StreamController {
             } else {
                 frameHistory = []; telemetry.recentDroppedPercent = nil
             }
-            telemetry.droppedFrames = active ? showFrames.skipped : nil
+            telemetry.droppedFrames = active ? max(showFrames.skipped, relayDropped) : nil
             telemetry.totalFrames = active ? showFrames.total : nil
 
             let stats = try await obs.request("GetStats")
@@ -722,14 +734,84 @@ public actor StreamController {
             let r = try await obs.request("GetStreamServiceSettings")
             let settings = r["streamServiceSettings"] as? OBSClient.JSON ?? [:]
             obsServiceServer = settings["server"] as? String ?? ""
+            obsRelaySession = obsServiceServer == RelayPlan.server ? settings["key"] as? String : nil
             if let client = activeProfile, let primary = client.primaryDestination, let key = keys.key(for: primary.id) {
                 obsServiceKeyFor = (settings["key"] as? String) == key ? primary.id : nil
             } else {
                 obsServiceKeyFor = nil
             }
         } catch {
-            obsServiceServer = nil; obsServiceKeyFor = nil
+            obsServiceServer = nil; obsServiceKeyFor = nil; obsRelaySession = nil
         }
+    }
+
+    // MARK: relay
+
+    /// Asked once a second, and only for a client that has somewhere extra to go.
+    private func pollRelay() async {
+        guard let client = activeProfile, outputs(for: client).count > 1 || viaRelay(client) else { relay = nil; relayMisses = 0; multistream.relay = false; return }
+        let answer = await RelayClient.status(session: plan?.session ?? "none")
+        let was = multistream.relay
+        if let answer { relay = answer; relayMisses = 0; multistream.relay = true } else {
+            relayMisses += 1
+            if relayMisses >= 3 { relay = nil; multistream.relay = false }
+        }
+        if was != multistream.relay {
+            log(multistream.relay ? "The relay is answering" : "The relay isn't answering")
+            needsDestinationLoad = true // Off air only, and then to all the destinations or to just the first.
+        }
+        guard outputActive, let relay else { return }
+        let now = Date()
+        for o in relay.outputs {
+            var h = relayHistory[o.id] ?? []
+            if let last = h.last, o.totalFrames < last.total { h = [] }
+            h.append((now, o.droppedFrames, o.totalFrames))
+            h.removeAll { now.timeIntervalSince($0.at) > 10 }
+            relayHistory[o.id] = h
+            relayDropped = max(relayDropped, o.droppedFrames)
+        }
+    }
+
+    /// The share of a destination's frames left out in the last ten seconds, in percent.
+    private func relayDropPercent(_ id: String) -> Double {
+        guard let h = relayHistory[id], let a = h.first, let b = h.last, b.total > a.total else { return 0 }
+        return Double(b.dropped - a.dropped) / Double(b.total - a.total) * 100
+    }
+
+    /// What stops a destination from being streamed to, whatever the relay or OBS are doing.
+    private func fault(_ d: Destination, shared: Set<String>) -> String? {
+        if shared.contains(d.id) { return Self.sharedIDMessage(d) }
+        guard let key = keys.key(for: d.id) else { return "\(d.platform) has no stream key." }
+        if persisted.rehearsal == true, isShowKey(key) { return Self.rehearsalKeyMessage }
+        if d.rtmpURL.isEmpty { return "\(d.platform) has no RTMP URL." }
+        return nil
+    }
+
+    /// The 16:9 destinations that can be streamed to, the first one first. The program is never sent to a 9:16 one.
+    private func outputs(for client: ClientProfile) -> [Destination] {
+        let shared = profiles.sharedDestinationIDs()
+        var used = Set<String>()
+        return client.destinations.filter { d in
+            // A platform takes one stream per key, so the same one twice would have the two throw each other off.
+            d.aspect == .landscape && fault(d, shared: shared) == nil && used.insert(d.rtmpURL + "\n" + (keys.key(for: d.id) ?? "")).inserted
+        }
+    }
+
+    /// OBS is pointed at the relay, and the relay's plan is exactly this client.
+    private func viaRelay(_ client: ClientProfile) -> Bool {
+        guard let plan, obsRelaySession == plan.session else { return false }
+        return plan.covers(client, rehearsal: persisted.rehearsal == true, outputs: outputs(for: client))
+    }
+
+    /// Where OBS's stream would go right now, by destination id.
+    private func reaching(_ client: ClientProfile) -> [String] {
+        if viaRelay(client) { return plan?.outputs.map(\.id) ?? [] }
+        return client.primaryDestination.map { primaryLoaded($0) ? [$0.id] : [] } ?? []
+    }
+
+    /// Whether what OBS holds is the best that's possible: every destination when the relay is there, else the first.
+    private func loadedAsWanted(_ client: ClientProfile, _ primary: Destination) -> Bool {
+        multistream.relay && outputs(for: client).count > 1 ? viaRelay(client) : !viaRelay(client) && primaryLoaded(primary)
     }
 
     // MARK: derived state
@@ -767,23 +849,35 @@ public actor StreamController {
     }
 
     private func primaryLoaded(_ primary: Destination) -> Bool {
-        obsServiceServer == primary.rtmpURL && obsServiceKeyFor == primary.id
+        if let client = activeProfile, client.primaryDestination?.id == primary.id, viaRelay(client) { return true }
+        return obsServiceServer == primary.rtmpURL && obsServiceKeyFor == primary.id
     }
 
     private func destinationStatuses(for client: ClientProfile?) -> [DestinationStatus] {
         guard let client else { return [] }
         let primaryID = client.primaryDestination?.id
         let shared = profiles.sharedDestinationIDs()
+        let relayed = viaRelay(client), usable = Set(outputs(for: client).map(\.id))
         return client.destinations.map { d in
             func status(_ s: DestinationState, _ detail: String? = nil, _ reason: UnavailableReason? = nil) -> DestinationStatus {
                 DestinationStatus(id: d.id, platform: d.platform, aspect: d.aspect, status: s, detail: detail, reason: reason)
             }
-            if shared.contains(d.id) { return status(.error, Self.sharedIDMessage(d)) }
-            if !keys.hasKey(for: d.id) { return status(.error, "\(d.platform) has no stream key.") }
-            if persisted.rehearsal == true, let k = keys.key(for: d.id), isShowKey(k) { return status(.error, Self.rehearsalKeyMessage) }
-            if d.rtmpURL.isEmpty { return status(.error, "\(d.platform) has no RTMP URL.") }
+            if let fault = fault(d, shared: shared) { return status(.error, fault) }
+            if !obs.isIdentified, d.aspect == .landscape { return status(.unavailable, "OBS isn't connected.", .offline) }
+            if relayed, let i = plan?.outputs.firstIndex(where: { $0.id == d.id }) {
+                guard outputActive else { return status(.ready) }
+                // OBS is live, but the relay may have only just restarted, or may be gone.
+                guard let o = relay?.outputs.first(where: { $0.id == plan?.outputs[i].id }), relay?.receiving == true else {
+                    return status(.reconnecting, "\(d.platform) is waiting for Streamy's relay.")
+                }
+                switch o.phase {
+                case .live: return status(.live)
+                case .idle, .connecting: return status(.connecting, "Connecting to \(d.platform)…")
+                case .reconnecting: return status(.reconnecting, o.detail ?? "\(d.platform) is reconnecting.")
+                case .refused: return status(.error, o.detail ?? "\(d.platform) refused the stream.")
+                }
+            }
             if d.id == primaryID {
-                if !obs.isIdentified { return status(.unavailable, "OBS isn't connected.", .offline) }
                 if outputActive {
                     if obsServiceServer != nil && !primaryLoaded(d) {
                         return status(.error, "OBS is live, but not to \(client.clientName)'s \(d.platform)")
@@ -798,9 +892,10 @@ public actor StreamController {
                     ? status(.unavailable, "Aitum Vertical output is set up in OBS, not by this app yet.", .setUpInOBS)
                     : status(.unavailable, "9:16 needs the Aitum Vertical plugin.", .needsPlugin)
             }
-            return multistream.aitumMultistream
-                ? status(.unavailable, "Aitum Multistream output is set up in OBS, not by this app yet.", .setUpInOBS)
-                : status(.unavailable, "Extra destinations need the Aitum Multistream plugin.", .needsPlugin)
+            if !usable.contains(d.id) { return status(.error, "\(d.platform) has the same server and stream key as another destination. Give it its own in Profiles.") }
+            if !multistream.relay { return status(.unavailable, "Streamy's relay isn't running, so only the first destination can be reached. Run the installer again.", .relayOff) }
+            return outputActive ? status(.unavailable, "This show was started without \(d.platform).", .notInShow)
+                : status(.error, startingBlock ?? "\(d.platform) isn't loaded in OBS. Reload the client.")
         }
     }
 
@@ -836,7 +931,8 @@ public actor StreamController {
         let now = Date()
         let primary = client?.primaryDestination?.id
         // Nothing is worse than a show in the wrong place, so it comes before everything else.
-        if outputActive, let wrong = destinations.first(where: { $0.id == primary && $0.status == .error }) {
+        let relayed = client.map(viaRelay) ?? false
+        if outputActive, !relayed, let wrong = destinations.first(where: { $0.id == primary && $0.status == .error }) {
             add("wrong-place", wrong.detail ?? "The stream isn't going to the right place", "End the stream, load the client again, then go live.")
         }
         if outputActive, let client, primary == nil {
@@ -850,14 +946,34 @@ public actor StreamController {
                 telemetry.bitrateKbps = nil; telemetry.recentDroppedPercent = nil; telemetry.congestion = nil; telemetry.fps = nil
                 add("obs-hung", "OBS hasn't answered for \(Int(quiet)) s", "Look at OBS. It may have frozen.")
             }
-            if outputReconnecting { add("reconnecting", "Stream is reconnecting", internet) }
+            if relayed {
+                let sent = destinations.filter { d in plan?.outputs.contains { $0.id == d.id } == true }
+                let down = sent.filter { $0.status == .reconnecting || $0.status == .error }
+                if outputReconnecting || relay?.receiving != true {
+                    add("relay", "Streamy's relay stopped", "It restarts by itself, and OBS reconnects to it.")
+                } else if down.count == sent.count {
+                    add("reconnecting", "No destination is receiving the stream", internet)
+                } else {
+                    for d in down {
+                        // The words match the destination's own line, so the app shows them once.
+                        add("dest-\(d.id)", d.detail ?? "\(d.platform) isn't receiving the stream",
+                            d.status == .error ? "Check its stream key, and that the event is still open there. The others are fine." : "The others are fine. It's retried until it works.")
+                    }
+                }
+            } else if outputReconnecting { add("reconnecting", "Stream is reconnecting", internet) }
             if let s = sound.silentSeconds, s >= Self.silenceWarningAfter {
                 add("silence", "No sound for \(Int(s)) s", "Check the sound desk and the audio source in OBS.")
             }
             if !hung, let lost = atemLostAt, now.timeIntervalSince(lost) >= 3 {
                 add("atem", "No ATEM video", atem.detail ?? "Check the cable from the ATEM.")
             }
-            if let p = telemetry.recentDroppedPercent, p >= 1 { add("dropping", String(format: "Dropping %.1f%% of frames", p), internet) }
+            if relayed {
+                for o in plan?.outputs ?? [] where relayDropPercent(o.id) >= 1 && destinations.contains(where: { $0.id == o.id && $0.status == .live }) {
+                    telemetry.recentDroppedPercent = max(telemetry.recentDroppedPercent ?? 0, relayDropPercent(o.id))
+                    add("dropping-\(o.id)", String(format: "%@ is missing %.0f%% of frames", o.platform, max(1, relayDropPercent(o.id))),
+                        "This Mac's upload may be too slow for \(plan?.outputs.count ?? 2) destinations at once.")
+                }
+            } else if let p = telemetry.recentDroppedPercent, p >= 1 { add("dropping", String(format: "Dropping %.1f%% of frames", p), internet) }
             // Judged on the last few seconds against the best of the last ten minutes, so a collapse that lasts still counts.
             let recent = bitrateHistory.suffix(3).map(\.kbps)
             if telemetry.bitrateKbps != nil, let start = liveStartedAt, now.timeIntervalSince(start) > 15, recent.count == 3,
@@ -937,14 +1053,14 @@ public actor StreamController {
         } else {
             notes.append("OBS isn't connected; destinations load when it connects or before Go Live.")
         }
-        let extras = profile.destinations.filter { $0.id != profile.primaryDestination?.id }
-        if !extras.isEmpty {
-            notes.append("\(extras.count) extra destination(s) need Aitum Multistream/Vertical and aren't pushed by this app yet.")
+        if loaded {
+            let missing = destinationStatuses(for: activeProfile).filter { $0.status != .ready }
+            for d in missing { notes.append("Not streaming to \(d.platform): \(d.detail ?? "not ready")") }
         }
         return SwitchResult(clientId: profile.id, clientName: profile.clientName, rehearsal: rehearsal, loadedIntoOBS: loaded, notes: notes)
     }
 
-    /// Points OBS's own stream output at the client's primary destination. Never logs the key.
+    /// Points OBS's stream output at the client's destination, or at the relay when there's more than one. Never logs a key.
     private func applyDestinations(_ profile: ClientProfile) async throws {
         guard let primary = profile.primaryDestination else {
             throw StreamyError.validation(profile.destinations.isEmpty ? "\(profile.clientName) has no destinations."
@@ -955,6 +1071,24 @@ public actor StreamController {
         guard !profiles.sharedDestinationIDs().contains(primary.id) else { throw StreamyError.validation(Self.sharedIDMessage(primary)) }
         guard let key = keys.key(for: primary.id) else { throw StreamyError.validation("\(primary.platform) has no stream key.") }
         if persisted.rehearsal == true, isShowKey(key) { throw StreamyError.validation(Self.rehearsalKeyMessage) }
+        let all = outputs(for: profile)
+        if all.count > 1 {
+            let next = plan.flatMap { $0.covers(profile, rehearsal: persisted.rehearsal == true, outputs: all) ? $0 : nil }
+                ?? RelayPlan(clientId: profile.id, rehearsal: persisted.rehearsal == true, outputs: all.map(RelayPlan.Output.init))
+            if next != plan { try next.save(); plan = next }
+            let answer = await RelayClient.status(session: next.session)
+            relay = answer; relayMisses = 0; multistream.relay = answer != nil
+            if answer?.known == true {
+                try await obs.request("SetStreamServiceSettings", [
+                    "streamServiceType": "rtmp_custom",
+                    "streamServiceSettings": ["server": RelayPlan.server, "key": next.session, "use_auth": false],
+                ])
+                await refreshServiceSettings()
+                log("Loaded \(profile.id) into OBS: \(all.map(\.platform).joined(separator: ", ")), through the relay")
+                return
+            }
+            log("The relay isn't answering, so only \(primary.platform) can be loaded")
+        }
         try await obs.request("SetStreamServiceSettings", [
             "streamServiceType": "rtmp_custom",
             "streamServiceSettings": ["server": primary.rtmpURL, "key": key, "use_auth": false],
@@ -977,7 +1111,7 @@ public actor StreamController {
             add("client", "Client loaded", .pass, "\(client.clientName) — \(client.showTitle)")
             let dests = destinationStatuses(for: client)
             let ready = dests.filter { $0.status == .ready || $0.status == .live }
-            add("destinations", "Primary destination ready", ready.isEmpty ? .fail : .pass,
+            add("destinations", "Destination ready", ready.isEmpty ? .fail : .pass,
                 ready.isEmpty ? (dests.first(where: { $0.status == .error })?.detail ?? "No destination ready") : "\(ready.map(\.platform).joined(separator: ", ")) ready")
             let unavailable = dests.filter { $0.status == .unavailable && $0.id != client.primaryDestination?.id }
             if !unavailable.isEmpty {
@@ -1038,6 +1172,7 @@ public actor StreamController {
         startPreparing = true; startCancelled = false
         defer { startPreparing = false }
         // Re-apply right before going live so OBS can't hold a stale destination.
+        let promised = reaching(client)
         if obs.isIdentified { try? await applyDestinations(client) }
         let report = await preflight()
         if report.overall == .fail {
@@ -1047,6 +1182,12 @@ public actor StreamController {
         // Last look: OBS must hold exactly this client's destination at the moment we start.
         guard report.clientId == client.id, let primary = client.primaryDestination, primaryLoaded(primary) else {
             throw StreamyError.notReady("OBS isn't holding \(client.clientName)'s destination. Nothing was started.")
+        }
+        // The relay may have stopped since the sheet was opened. Never start a show that quietly leaves someone out.
+        let lost = promised.filter { !reaching(client).contains($0) }
+        guard lost.isEmpty else {
+            let names = client.destinations.filter { lost.contains($0.id) }.map(\.platform).joined(separator: ", ")
+            throw StreamyError.notReady("\(names) can't be reached right now. Nothing was started. Check Destinations, then go live again.")
         }
         guard !startCancelled else { throw StreamyError.refused("Stopped before it started. Nothing was sent.") }
         startPreparing = false // Nothing suspends between here and pendingStart, so a stop always lands on one side or the other.
